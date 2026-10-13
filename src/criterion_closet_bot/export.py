@@ -1,11 +1,26 @@
-import csv
 import json
+import os
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 
-def write_json(records, path: Path) -> None:
+@contextmanager
+def _atomic(path: Path, **kwargs):
+    """Write to a temp file in the same folder, then replace `path`, so a crash never leaves a half-written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", **kwargs) as f:
+            yield f
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def write_json(records, path: Path) -> None:
+    with _atomic(path) as f:
         json.dump(records, f, indent=2, ensure_ascii=False)
 
 
@@ -18,17 +33,17 @@ def read_json(path: Path) -> list[dict] | None:
         return None
 
 
-def write_csv(records: list[dict], path: Path, fields: list[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(records)
+def carry_over(previous: list[dict] | None, current: list[dict], key: str, fields) -> list[dict]:
+    """Copy `fields` from `previous` records onto `current` records with the same `key`.
 
-
-def read_csv(path: Path) -> list[dict] | None:
-    try:
-        with path.open(encoding="utf-8", newline="") as f:
-            return list(csv.DictReader(f))
-    except FileNotFoundError:
-        return None
+    Used so a rerun of the list crawler keeps the data another crawler added to the file. Records that are new
+    get nothing, and previous records that are gone are dropped.
+    """
+    if not previous:
+        return current
+    old_by_key = {r[key]: r for r in previous if r.get(key)}
+    for rec in current:
+        old = old_by_key.get(rec.get(key))
+        if old:
+            rec.update({f: old[f] for f in fields if f in old})
+    return current

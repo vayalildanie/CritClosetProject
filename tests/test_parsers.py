@@ -40,7 +40,8 @@ def test_movies_parse():
         "type": "film",
         "url": "https://www.criterion.com/films/1333-2-or-3-things-i-know-about-her",
         "image_url": film["image_url"],
+        "available_date": None,
     }
     assert boxset["type"] == "boxset"
     assert boxset["director"] == boxset["year"] == ""
-    assert set(film) == set(movies.FIELDS)
+    assert all(r["available_date"] is None for r in records)

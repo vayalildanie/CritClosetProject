@@ -1,10 +1,11 @@
 """Compare two runs of a crawler's records."""
 
 
-def compute_diff(old: list[dict], new: list[dict], key: str) -> dict:
+def compute_diff(old: list[dict], new: list[dict], key: str, fields=None) -> dict:
     """Return records added, removed and changed between `old` and `new`, matched on the `key` field.
 
     Changed entries look like {"key": ..., "title": ..., "changes": {field: [old_value, new_value]}}.
+    With `fields`, only those fields are compared (so data added by another crawler is not a change).
     Records with an empty key are ignored, and a repeated key keeps its last record.
     """
     old_by_key = {r[key]: r for r in old if r.get(key)}
@@ -19,7 +20,7 @@ def compute_diff(old: list[dict], new: list[dict], key: str) -> dict:
             continue
         changes = {
             field: [old_rec.get(field), new_rec.get(field)]
-            for field in new_rec.keys() | old_rec.keys()
+            for field in (set(fields) if fields else new_rec.keys() | old_rec.keys())
             if old_rec.get(field) != new_rec.get(field)
         }
         if changes:

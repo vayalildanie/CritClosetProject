@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 criterion-closet-bot = "criterion_closet_bot.cli:main"
+criterion-closet-bot-details = "criterion_closet_bot.details_cli:main"
 
 [build-system]
 requires = ["uv_build>=0.10.4,<0.11.0"]
@@ -21,4 +22,10 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not live'"
+markers = [
+    "live: loads real criterion.com pages in Firefox (run with -m live)",
 ]

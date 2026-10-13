@@ -11,3 +11,8 @@ wheels/
 
 # Crawler output
 output/
+
+# local-only files
+.claude/
+RASPBERRY_PI.md
+repo.bundle

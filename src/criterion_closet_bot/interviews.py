@@ -6,6 +6,7 @@ from bs4 import BeautifulSoup
 from .http import BASE_URL, FirefoxFetcher
 
 URL = f"{BASE_URL}/closet-picks/search"
+LIST_FIELDS = ("name", "title", "filmed_date", "shop_url", "image_url")  # owned by this crawler
 ROW_SELECTOR = "tr.all-closet-picks-table-row"
 
 _HREF_RE = re.compile(r"window\.location\.href\s*=\s*['\"]([^'\"]+)['\"]")
