@@ -3,7 +3,7 @@
 Crawlers for criterion.com that write JSON files. Work is split into phases:
 
 - **Phase A, list crawlers: complete.** Interview list and movie list (both JSON), each diffed against the previous run.
-- **Phase B, interview detail crawler: planned.** A slow, separate crawler that visits each interview's `shop_url` and adds data to the interview JSON.
+- **Phase B, interview detail crawler: built, rollout in progress.** A slow, separate crawler that visits each interview's `shop_url` and adds data to the interview JSON. It has been run on only the 3 oldest interviews so far (416 of 419 still have no details).
 - **Later phases:** daily run on a Raspberry Pi, emailed reports, a public site. See Future work.
 
 ## Phase A: list crawlers
@@ -19,7 +19,7 @@ All data files are JSON, so later crawlers can add fields to them. In `movies.js
 
 Both pages ship their full list in one HTML response. There is no pagination. The movies page states its own result count (1,891 rows), and the crawler's row count matches it. Box sets have an empty director, country and year. The interview list is in site order, newest first.
 
-## Phase B: interview detail crawler (in progress)
+## Phase B: interview detail crawler (built, rollout in progress)
 
 Done so far, test first: `src/criterion_closet_bot/interview_details.py` has `parse(html)`, `crawl_one(client, shop_url)`, `select_batch`, `apply_details` and `crawl_batch`. They are covered by offline tests on `tests/fixtures/interview_detail_del_toro_2010.html` (the oldest interview, 8 picks, Vimeo link) and by one live test: `uv run pytest -m live` (live tests are skipped by default). The command is built and works live (`details_cli.py`): the first run added details to the 3 oldest interviews (Del Toro 2010, Michael K. Williams, Bill Hader 2011). The list crawler is updated to coexist with it (see "Meshing with the list crawler"), so both commands can be run in any order.
 
@@ -29,7 +29,7 @@ Run separately from the list crawlers with its own command, `uv run criterion-cl
 - **Order: oldest to newest, in groups of 3.** Each run takes the 3 oldest records that have no `details_crawled_at` (`BATCH_SIZE = 3`), walking the JSON from the end toward the start. New interviews are added at the front of the list as they are filmed, so they are reached last.
 - **Output:** the details are merged into the same JSON file, matched on `shop_url`. Added fields: `description`, `video_url`, `picks` (list of `{title, director, url, type}`, where `type` is `film` or `boxset` and `url` joins to `movies.json`), and `details_crawled_at`.
 - **Meshing with the list crawler (built and verified live):** the list crawler owns `LIST_FIELDS` (`name, title, filmed_date, shop_url, image_url`, in `interviews.py`) and the detail crawler owns `DETAIL_FIELDS`. When the list crawler rewrites the file it calls `export.carry_over` to copy the detail fields from the previous file (matched on `shop_url`). A new interview gets none and is picked up by a later detail run; a removed one drops out with its details. Its diff compares only `LIST_FIELDS`, so a detail run never shows up in `changes_interviews.json`. `write_json` writes a temp file then replace, so a crash cannot leave a half-written file. `lock.py` creates `output/.lock` so the two commands cannot run at once (a lock older than 6 hours is treated as stale and removed). A live list run on a file with details kept them and reported 0 changes.
-- **Slow and resumable:** a longer delay between pages (default about 8 s), the file is written after every page, a failed page is retried once then logged and skipped, and a page with no picks counts as a failure and not as empty data. A full run takes about 1 to 1.5 hours, so it is meant for background or overnight use.
+- **Slow and resumable:** a longer delay between pages (default about 8 s), the file is written after every page, a failed page is logged and skipped within the run (no in-run retry), and because it still has no `details_crawled_at` the next run picks it up again. A page with no picks counts as a failure and not as empty data. A full run takes about 1 to 1.5 hours, so it is meant for background or overnight use.
 - **Page structure** (confirmed on the Del Toro 2010 page): the picks are `.store-list-of-films .filmWrap`, each linking to `/films/<id>-<slug>` or `/boxsets/<id>-<slug>`, with the title in `dt` and the director in `dd`. The video is a Vimeo link (for example `https://vimeo.com/videos/videos/769121526`, a link and not an iframe) in `.pk-c-closet-picks-collection__video a`. The description is in `meta[name=description]`. Scoping to `.store-list-of-films` excludes the "other closet picks" links at the bottom. A page with no picks raises `ValueError`.
 
 ## Stack and conventions
@@ -45,7 +45,7 @@ Run separately from the list crawlers with its own command, `uv run criterion-cl
   - `lock.py`: `run_lock`, which stops the two commands running at once.
   - `cli.py`: entry point for the list crawlers.
 - Be polite. Keep the delay between page loads and do not hammer the site. Do not work around bot protection with spoofing or impersonation. robots.txt was checked by hand and allows both pages (it disallows only cart, checkout, `sort=` and heavily stacked filters).
-- Tests parse saved HTML in `tests/fixtures/` and never hit the network.
+- Offline tests parse saved HTML in `tests/fixtures/` and never hit the network. The one live test is marked `live` and skipped unless run with `-m live`.
 - `output/` is gitignored.
 - `main.py` is the original prototype. It is reference only and is to be deleted once the new crawlers are accepted (confirm first).
 
@@ -72,16 +72,27 @@ uv run python scripts/smoke_firefox.py    # staged live check: example.com, then
 
 ## Status
 
-Phase A is complete and works live: 419 interviews and 1,891 movies (matches the site's result count). A repeat run reports 0 added, 0 removed and 0 changed. Tests cover the parsers and the diff against saved HTML fixtures.
+Phase A is complete and works live: 419 interviews and 1,891 movies (matches the site's result count), with 18 movies carrying an `available_date`. A repeat run reports 0 added, 0 removed and 0 changed.
 
-Known limitations: there is no sanity check against a truncated crawl, so one bad page would show as mass removals in the diff; only the latest run is kept; robots.txt is checked by hand, not in code.
+Phase B works live but is only partly rolled out: details exist for the 3 oldest interviews (Del Toro 2010, Michael K. Williams, Bill Hader 2011). The remaining 416 need about 140 runs at the default batch of 3.
+
+Tests: 23 offline tests and 1 live test. They cover the interview and movie parsers, name cleaning, the diff (including field-restricted diffs), `carry_over`, atomic writes, the run lock, the detail parser, batch selection and merge, and availability dates, all against saved HTML fixtures. The live test loads the Del Toro 2010 page. The browser fetcher (`http.py`) and the CLI wiring are covered only by live runs and `scripts/smoke_firefox.py`, not by unit tests.
+
+Not yet tested: a run on Linux (Firefox install paths and the `geckodriver` download), and anything on the Raspberry Pi.
+
+Known limitations: only the 3 oldest interviews have details; there is no sanity check against a truncated crawl, so one bad page would show as mass removals in the diff; only the latest run is kept; robots.txt is checked by hand, not in code.
+
+## Remaining Phase B work
+
+- Run the detail crawler over the remaining 416 interviews. Decide between a larger `--batch`, a loop, or a schedule, keeping the delay polite.
+- Test on Linux (see Status).
 
 ## Future work (not started)
 
-1. Run daily on a Raspberry Pi (cron or a systemd timer), using `uv sync` on the Pi. Model and OS are not yet decided. It needs Firefox ESR and `geckodriver` for arm64 (Selenium Manager may not provide an arm64 build, so verify this).
+1. Run daily on a Raspberry Pi (cron or a systemd timer), using `uv sync` on the Pi. Model and OS are not yet decided. It needs Firefox ESR and `geckodriver` for arm64 (Selenium Manager may not provide an arm64 build, so verify this). Test on a desktop Linux machine first.
 2. Email a daily report of new and changed interviews and movies. SMTP provider is not yet decided.
-3. A public site, to be designed after Phase B. Under consideration: a static site generated from the JSON files (Jinja2 plus browser-side search, served by Caddy or nginx), moving to Flask if server-side search or routes are needed. Django is likely more than needed because there are no user accounts and the crawler is the only writer. Not yet decided.
-4. Additional crawlers (film catalog detail, new releases, shop stock). Not yet specified.
+3. A public site, to be designed once the detail crawl has covered all interviews. Under consideration: a static site generated from the JSON files (Jinja2 plus browser-side search, served by Caddy or nginx), moving to Flask if server-side search or routes are needed. Django is likely more than needed because there are no user accounts and the crawler is the only writer. Not yet decided.
+4. Additional crawlers (film catalog detail pages, new releases, shop stock). Not yet specified.
 5. Possibly a database in place of flat files.
 6. Keeping a history of runs. Today only the last run is kept, so the diff only covers one day.
 7. A sanity check that fails a run when the row count drops sharply, and a robots.txt check in code.
