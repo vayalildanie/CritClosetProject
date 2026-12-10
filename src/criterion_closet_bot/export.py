@@ -4,6 +4,26 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from .errors import IncompleteCrawlError
+
+# A fresh crawl with fewer than this share of the previous run's rows is treated as truncated, not as removals.
+MIN_KEEP_RATIO = 0.9
+
+
+def check_not_truncated(label: str, previous: list[dict] | None, current: list[dict],
+                        min_ratio: float = MIN_KEEP_RATIO) -> None:
+    """Raise IncompleteCrawlError if `current` is empty or much smaller than `previous`.
+
+    Called before overwriting a data file, so one bad page cannot show up as mass removals in the diff.
+    """
+    if not current:
+        raise IncompleteCrawlError(f"{label}: crawl returned no rows")
+    if previous and len(current) < len(previous) * min_ratio:
+        raise IncompleteCrawlError(
+            f"{label}: crawl returned {len(current)} rows, previous run had {len(previous)} "
+            f"(below {min_ratio:.0%}); not writing. Check the site, then rerun with --allow-shrink if the drop is real."
+        )
+
 
 @contextmanager
 def _atomic(path: Path, **kwargs):

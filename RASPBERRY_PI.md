@@ -61,7 +61,14 @@ uv run criterion-closet-bot all
 ls output/
 ```
 
-`output/` then contains `closet_picks_interviews.json` and `movies.csv`. From the second run on it also contains `changes_interviews.json` and `changes_movies.json`.
+`output/` then contains `catalog.json`, `closet_picks_interviews.json` and `movies.json`.
+
+For a daily unattended run, `uv run criterion-closet-bot catalog` is the dependable part. It reads the S3 sitemap over plain HTTP, needs no Firefox and is never challenged. Run it, and check it exits `0`, before trying the browser crawlers.
+
+When the catalog log says URLs have no row in `movies.json`, refresh the full list by hand:
+1. On your PC, open https://www.criterion.com/shop/browse/list, wait for the films to show, and save the page (Ctrl+S).
+2. Copy it to the Pi: `scp list.html pi@raspberrypi.local:~/criterion-closet-bot/`
+3. On the Pi, run `uv run criterion-closet-bot movies --from-file list.html`. Exit `4` means the file was a challenge page or only partly loaded, so save it again. From the second run on it also contains `changes_interviews.json` and `changes_movies.json`.
 
 The Pi is slower than a PC, so if a page times out, raise the delay: `uv run criterion-closet-bot all --delay 10`.
 
@@ -75,7 +82,7 @@ I have not verified that Selenium Manager provides an arm64 `geckodriver`. If th
 
 ## If Cloudflare blocks it
 
-If a run times out on "Just a moment...", wait and retry, and try `--delay 10`. Do not add spoofing. Report it instead.
+The smoke script prints `BLOCKED` for a stage, and the crawler exits with code `3`, when a Cloudflare challenge does not clear within 20 seconds. The run then stops with no further requests, and the previous output is left unchanged. That means the Pi setup itself works but the site refused the request. A raised `--delay` did not fix this in earlier tests. Do not add spoofing, automate the checkbox or reuse challenge cookies. Report it instead. Exit code `1` (`FAIL`) means a real setup or code problem, and `4` means the crawl looked truncated.
 
 ---
 

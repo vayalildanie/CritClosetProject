@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from . import interview_details
+from .errors import EXIT_BLOCKED, ChallengeError
 from .export import read_json, write_json
 from .http import FirefoxFetcher
 from .lock import run_lock
@@ -35,8 +36,13 @@ def main(argv: list[str] | None = None) -> int:
 
     client = FirefoxFetcher(delay=args.delay, headless=not args.headed)
     wanted = min(args.batch, pending)
-    with run_lock(args.output_dir):
-        records = read_json(path)  # re-read under the lock in case a list crawl just finished
-        done = interview_details.crawl_batch(client, records, args.batch, save=lambda: write_json(records, path))
+    try:
+        with run_lock(args.output_dir):
+            records = read_json(path)  # re-read under the lock in case a list crawl just finished
+            done = interview_details.crawl_batch(client, records, args.batch, save=lambda: write_json(records, path))
+    except ChallengeError as exc:
+        log.error("Blocked by bot protection: %s. Stopped the batch; pages already done are saved. "
+                  "Retry later; do not work around the challenge.", exc)
+        return EXIT_BLOCKED
     log.info("Added details to %d of %d interviews; %d still without details", done, wanted, pending - done)
     return 0 if done == wanted else 1

@@ -5,8 +5,9 @@ from datetime import datetime
 
 from bs4 import BeautifulSoup
 
+from .errors import IncompleteCrawlError
 from .export import carry_over
-from .http import BASE_URL, FirefoxFetcher
+from .http import BASE_URL, FirefoxFetcher, is_challenge
 
 log = logging.getLogger(__name__)
 
@@ -77,15 +78,64 @@ def apply_availability(records: list[dict], dates: dict[str, str]) -> list[str]:
     return [url for url in dates if url not in known]
 
 
+def stated_count(html: str) -> int | None:
+    """The result count the list page states about itself ("1,891 Results"), or None if it does not say."""
+    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
+    found = re.search(r"(\d[\d,]*)\s+Results\b", text, re.IGNORECASE)
+    return int(found.group(1).replace(",", "")) if found else None
+
+
+def load_saved_list(html: str) -> list[dict]:
+    """Parse a list page the user saved by hand, refusing anything that is not a complete list page.
+
+    Raises IncompleteCrawlError for a saved challenge page, a page with no rows, or a page whose row count does not
+    match the count the page states (a page saved before it finished loading).
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(strip=True) if soup.title else ""
+    records = parse(html)
+    if not records:
+        if is_challenge(title):
+            raise IncompleteCrawlError(f"saved file is the bot-protection challenge page ({title!r}), not the list; "
+                                       "open the list page, wait for the films to show, then save it again")
+        raise IncompleteCrawlError(f"saved file has no film rows (title={title!r}); is it the {URL} page?")
+    expected = stated_count(html)
+    if expected is None:
+        log.warning("saved page does not state a result count; relying on the row-count guard only")
+    elif len(records) != expected:
+        raise IncompleteCrawlError(f"saved page has {len(records)} rows but states {expected:,} results; "
+                                   "it was probably saved before it finished loading, so save it again")
+    else:
+        log.info("saved page: %d rows, matching its stated result count", len(records))
+    return records
+
+
+def _merge_dates(records: list[dict], dates: dict[str, str] | None, previous: list[dict] | None) -> list[dict]:
+    """Apply coming-soon dates, or keep the previous run's dates when there are none (`dates` is None)."""
+    if dates is None:
+        return carry_over(previous, records, "url", ("available_date",))
+    for url in apply_availability(records, dates):
+        log.warning("coming-soon title not in the movie list, skipped: %s", url)
+    log.info("%d movies have an upcoming availability date", sum(1 for r in records if r["available_date"]))
+    return records
+
+
+def from_files(list_html: str, coming_soon_html: str | None = None, previous: list[dict] | None = None) -> list[dict]:
+    """Build movie records from saved pages. Makes no requests. Without a coming-soon page, previous dates are kept."""
+    records = load_saved_list(list_html)
+    if coming_soon_html is None:
+        log.info("no coming-soon file given; keeping available_date from the previous run")
+        return _merge_dates(records, None, previous)
+    return _merge_dates(records, parse_coming_soon(coming_soon_html), previous)
+
+
 def crawl(client: FirefoxFetcher, previous: list[dict] | None = None) -> list[dict]:
     # The list page ships the complete list (the "N Results" count matches the row count), so there is no pagination.
     records = parse(client.get_html(URL, ROW_SELECTOR))
     try:
         dates = parse_coming_soon(client.get_html(COMING_SOON_URL, COMING_SOON_SELECTOR))
     except Exception as exc:  # keep the fresh list and the last known dates rather than failing the whole run
+        # This is the last request of a run, so even a ChallengeError here needs no further stopping.
         log.warning("coming-soon page failed (%s); keeping available_date from the previous run", exc)
-        return carry_over(previous, records, "url", ("available_date",))
-    for url in apply_availability(records, dates):
-        log.warning("coming-soon title not in the movie list, skipped: %s", url)
-    log.info("%d movies have an upcoming availability date", sum(1 for r in records if r["available_date"]))
-    return records
+        dates = None
+    return _merge_dates(records, dates, previous)

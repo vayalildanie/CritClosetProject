@@ -10,6 +10,8 @@ from typing import Callable
 
 from bs4 import BeautifulSoup
 
+from .errors import ChallengeError
+
 log = logging.getLogger(__name__)
 
 ROW_SELECTOR = ".store-list-of-films .filmWrap"
@@ -75,11 +77,15 @@ def crawl_batch(client, records: list[dict], size: int = BATCH_SIZE, save: Calla
     """Crawl the next batch and add its details to `records`. Calls `save` after each page. Returns pages done.
 
     A failed page is logged and skipped. It still has no details_crawled_at, so a later run retries it.
+    A bot-protection challenge (ChallengeError) stops the batch: pages already done are saved, and no further
+    requests are made this run.
     """
     done = 0
     for rec in select_batch(records, size):
         try:
             details = crawl_one(client, rec["shop_url"])
+        except ChallengeError:
+            raise
         except Exception as exc:  # one bad page must not lose the rest of the batch
             log.warning("details failed for %s: %s", rec["shop_url"], exc)
             continue

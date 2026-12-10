@@ -1,83 +1,94 @@
-"""Staged smoke test: can Selenium drive the installed Firefox, and can it load the Criterion pages?
+"""Staged live check that uses the crawler's own fetchers, URLs, selectors and parsers.
 
-Run:  uv run python scripts/smoke_firefox.py
-Stages run in order and stop at the first failure.
+Run:  uv run python scripts/smoke_firefox.py [--delay 3] [--headed]
+
+Stages run in the same order and pacing as `criterion-closet-bot all`, and stop at the first problem:
+  1. catalog sitemap  films.xml + boxsets.xml over plain HTTP (no browser): valid, fresh and complete?
+  2. example.com      can Selenium drive the installed Firefox at all?
+  3. closet picks     interview list, parsed with interviews.parse
+  4. movie list       full shop list, parsed with movies.parse
+  5. coming soon      availability dates, parsed with movies.parse_coming_soon
+
+Each stage prints PASS, FAIL, STALE or BLOCKED:
+  FAIL     a setup or code problem (exit 1)
+  BLOCKED  Cloudflare served a challenge that did not clear: the code and browser worked, but the site refused this
+           machine right now. Nothing further is requested (exit 3). The movie list is often blocked; refresh it
+           with `criterion-closet-bot movies --from-file` (see README).
+  STALE    the sitemap has not been regenerated for 3+ days (exit 5)
+
+Exit codes: 0 all passed, 1 failed, 3 blocked, 5 stale.
 """
+import argparse
 import sys
-import time
-from pathlib import Path
 
-from selenium import webdriver
-from selenium.webdriver.firefox.options import Options
-from selenium.webdriver.firefox.service import Service
+from criterion_closet_bot import interviews, movies, sitemap
+from criterion_closet_bot.errors import EXIT_BLOCKED, EXIT_FAILED, EXIT_OK, EXIT_STALE, ChallengeError, StaleSourceError
+from criterion_closet_bot.http import FirefoxFetcher
 
-# Hardcoded: the project expects Firefox to already be installed.
-FIREFOX_PATHS = [
-    Path(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
-    Path(r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe"),
-    Path("/usr/bin/firefox"),
-    Path("/usr/bin/firefox-esr"),
-    Path("/snap/bin/firefox"),
+# Sanity floors, well below the last known counts (1,908 catalog URLs, 419 interviews, 1,891 movies).
+CATALOG_MINIMUM = 1800
+STAGES = [
+    ("closet picks", interviews.URL, interviews.ROW_SELECTOR, interviews.parse, 400),
+    ("movie list", movies.URL, movies.ROW_SELECTOR, movies.parse, 1800),
+    ("coming soon", movies.COMING_SOON_URL, movies.COMING_SOON_SELECTOR, movies.parse_coming_soon, 1),
 ]
 
 
-def find_firefox() -> str:
-    for p in FIREFOX_PATHS:
-        if p.exists():
-            return str(p)
-    sys.exit("Firefox not found in the expected locations: " + ", ".join(map(str, FIREFOX_PATHS)))
+def report(status: str, name: str, detail: str) -> None:
+    print(f"[{status}] {name}: {detail}", flush=True)
 
 
-def make_driver() -> webdriver.Firefox:
-    opts = Options()
-    opts.binary_location = find_firefox()
-    opts.add_argument("-headless")
-    # The pages never reach document.readyState == "complete" (a slow third-party resource),
-    # so don't block on the load event; wait for the table rows instead.
-    opts.page_load_strategy = "none"
-    return webdriver.Firefox(options=opts, service=Service())  # Selenium Manager locates geckodriver
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--delay", type=float, default=3.0, help="seconds between Criterion pages (list CLI default)")
+    parser.add_argument("--headed", action="store_true", help="show the Firefox window")
+    args = parser.parse_args()
 
-
-def stage(name: str, ok: bool, detail: str) -> None:
-    print(f"[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
-    if not ok:
-        sys.exit(1)
-
-
-def main() -> None:
-    # Stage 1: any ordinary page loads in Firefox.
-    driver = make_driver()
+    # Stage 1: the sitemap, the dependable unattended source.
     try:
-        driver.get("https://example.com")
-        wait_for(lambda: "Example Domain" in driver.title, 30)
-        stage("example.com", "Example Domain" in driver.title, f"title={driver.title!r}")
-    finally:
-        driver.quit()
+        catalog = sitemap.crawl()
+    except StaleSourceError as exc:
+        report("STALE", "catalog sitemap", str(exc))
+        return EXIT_STALE
+    except Exception as exc:
+        report("FAIL", "catalog sitemap", f"{type(exc).__name__}: {exc}")
+        return EXIT_FAILED
+    films = sum(1 for r in catalog if r["type"] == "film")
+    ok = len(catalog) >= CATALOG_MINIMUM
+    report("PASS" if ok else "FAIL", "catalog sitemap",
+           f"{len(catalog)} URLs ({films} films, {len(catalog) - films} box sets; expected >= {CATALOG_MINIMUM})")
+    if not ok:
+        return EXIT_FAILED
 
-    # Stage 2: each Criterion page loads in its own fresh browser session.
-    # (Reusing one session for back-to-back pages triggered a Cloudflare challenge on the second.)
-    for label, url, selector, minimum in [
-        ("closet picks", "https://www.criterion.com/closet-picks/search", "tr.all-closet-picks-table-row", 400),
-        ("movie list", "https://www.criterion.com/shop/browse/list", "tr.gridFilm", 1800),
-    ]:
-        driver = make_driver()
+    # Stage 2: the browser itself.
+    try:
+        html = FirefoxFetcher(headless=not args.headed, timeout=30).get_html("https://example.com", "p")
+    except Exception as exc:
+        report("FAIL", "example.com", f"{type(exc).__name__}: {exc}")
+        return EXIT_FAILED
+    report("PASS" if "Example Domain" in html else "FAIL", "example.com", "Firefox and geckodriver work")
+    if "Example Domain" not in html:
+        return EXIT_FAILED
+
+    # Stages 3-5: one fetcher, like the real run, so the delay between Criterion pages matches production.
+    client = FirefoxFetcher(delay=args.delay, headless=not args.headed)
+    for name, url, selector, parse, minimum in STAGES:
         try:
-            driver.get(url)
-            count = lambda: len(driver.find_elements("css selector", selector))
-            wait_for(lambda: count() >= minimum, 45)
-            stage(label, count() >= minimum, f"title={driver.title!r}, {count()} rows (expected >= {minimum})")
-        finally:
-            driver.quit()
-        time.sleep(3)
+            parsed = parse(client.get_html(url, selector))
+        except ChallengeError as exc:
+            report("BLOCKED", name, f"{exc}. Stopping: no further requests this run.")
+            return EXIT_BLOCKED
+        except Exception as exc:
+            report("FAIL", name, f"{type(exc).__name__}: {exc}")
+            return EXIT_FAILED
+        ok = len(parsed) >= minimum
+        report("PASS" if ok else "FAIL", name, f"{len(parsed)} records parsed (expected >= {minimum})")
+        if not ok:
+            return EXIT_FAILED
+
     print("All stages passed.")
-
-
-def wait_for(condition, seconds: int) -> None:
-    for _ in range(seconds):
-        if condition():
-            return
-        time.sleep(1)
+    return EXIT_OK
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
