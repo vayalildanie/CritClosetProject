@@ -44,7 +44,7 @@ Run separately from the list crawlers with its own command, `uv run criterion-cl
   - `interview_details.py` and `details_cli.py`: the Phase B parser and the `criterion-closet-bot-details` entry point.
   - `lock.py`: `run_lock`, which stops the two commands running at once.
   - `cli.py`: entry point for the list crawlers.
-- Be polite. Keep the delay between page loads and do not hammer the site. Do not work around bot protection with spoofing or impersonation. robots.txt was checked by hand and allows both pages (it disallows only cart, checkout, `sort=` and heavily stacked filters).
+- Be polite. Keep the delay between page loads and do not hammer the site. Do not work around bot protection with spoofing or impersonation. robots.txt was checked by hand and allows both pages (it disallows only cart, checkout, `sort=` and heavily stacked filters). Note: Criterion's Terms of Use (§5.8 vii) prohibit collecting or compiling data via manual or automated means; keep this a personal, non-commercial project with minimal footprint, credit Criterion, and consider asking Criterion for permission long-term.
 - Offline tests parse saved HTML in `tests/fixtures/` and never hit the network. The one live test is marked `live` and skipped unless run with `-m live`.
 - `output/` is gitignored.
 - `main.py` is the original prototype. It is reference only and is to be deleted once the new crawlers are accepted (confirm first).
@@ -96,3 +96,6 @@ Known limitations: only the 3 oldest interviews have details; there is no sanity
 5. Possibly a database in place of flat files.
 6. Keeping a history of runs. Today only the last run is kept, so the diff only covers one day.
 7. A sanity check that fails a run when the row count drops sharply, and a robots.txt check in code.
+8. Early v0 ideas (consolidated from `AGENTS_1.md`, not yet started): optional TMDB/IMDb metadata enrichment (with required attribution), YouTube Closet Picks playlist embeds (`youtube-nocookie.com`) with per-pick start/end timestamps ("Pick Moments"), and storing data/SQLite/cache on an external Seagate drive mounted at `/mnt/seagate` (with an `ismount` startup guard).
+
+See [Raspberry Pi setup and debugging notes](RASPBERRY_PI.md).
