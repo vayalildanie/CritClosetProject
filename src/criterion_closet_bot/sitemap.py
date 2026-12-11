@@ -12,6 +12,7 @@ Plain HTTP is used because the S3 host does not serve HTTPS. Responses are there
 sitemap <urlset> whose URLs all sit under the expected criterion.com path.
 """
 import logging
+import re
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -94,9 +95,26 @@ def crawl(fetch=None, now: datetime | None = None, pause: float | None = None) -
     return sorted(records, key=lambda r: r["url"])
 
 
+_TITLE_ID = re.compile(r"/(films|boxsets)/(\d+)")
+
+
+def title_key(url: str) -> tuple[str, str] | str:
+    """("films" | "boxsets", Criterion's numeric ID) for a title URL, or the URL itself if it has no ID.
+
+    The slug after the ID is not stable between sources: the sitemap writes 8½ as "150-8" and Kaurismäki as
+    "kaurismaeki". The type matters too, because films and box sets have separate ID ranges (/films/564 is not
+    /boxsets/564).
+    """
+    found = _TITLE_ID.search(url or "")
+    return (found.group(1), found.group(2)) if found else url
+
+
 def missing_from(catalog: list[dict], movies: list[dict] | None) -> list[str]:
-    """Catalog URLs with no row in movies.json (new titles the full list has not been refreshed for)."""
+    """Catalog URLs with no row in movies.json (new titles the full list has not been refreshed for).
+
+    Matched on title_key (type + ID), so a title spelled differently in the two sources still counts as present.
+    """
     if movies is None:
         return []
-    known = {m.get("url") for m in movies}
-    return [r["url"] for r in catalog if r["url"] not in known]
+    known = {title_key(m.get("url", "")) for m in movies}
+    return [r["url"] for r in catalog if title_key(r["url"]) not in known]

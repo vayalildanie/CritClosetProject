@@ -101,6 +101,15 @@ def test_missing_from_movies_lists_catalog_urls_not_in_movies_json():
     assert sitemap.missing_from(catalog, None) == []
 
 
+def test_missing_from_matches_on_type_and_id_not_slug():
+    """The sitemap spells non-ASCII titles differently (8½ -> "150-8", Kaurismäki -> "kaurismaeki")."""
+    catalog = [{"url": "https://www.criterion.com/films/150-8"},
+               {"url": "https://www.criterion.com/boxsets/564-eclipse-series-12-aki-kaurismaeki-s-proletariat-trilogy"}]
+    movies = [{"url": "https://www.criterion.com/films/150-8-1-2"},
+              {"url": "https://www.criterion.com/films/564-blood-for-dracula"}]  # same number, but a film
+    assert sitemap.missing_from(catalog, movies) == [catalog[1]["url"]]
+
+
 # --- CLI --------------------------------------------------------------------------------------------------------------
 
 def _live_fetch(**kwargs):
